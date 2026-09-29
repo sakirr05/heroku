@@ -24,3 +24,11 @@ Bonus commands: none
 Concepts: stdin/stdout/stderr (0/1/2), pipes, redirection, /dev/null, quoting wildcards, grep anchors ($), non-zero exit on hidden errors
 What broke and how I fixed it: find ~ was slow -> Ctrl+C and reran; -not -path "./.git*" still showed .claude (filters match exactly what you write). docs/find-cheatsheet.md written by Claude from my real output (hybrid mode). Warm-up + concept questions (>, >>, 2>/dev/null, find vs grep, /root) carried to Day 4 warm-up.
 Status: complete
+
+## Day 4: 2026-09-29: First script, PATH and .zshrc
+Progress: 8%
+New commands: chmod +x, which, export, alias, source
+Bonus commands: echo, cp, $path (zsh array form of PATH)
+Concepts: script + shebang, executable bit, environment variables ($USER $HOME $HOSTNAME $0), PATH lookup, ./ = current dir, ~/.zshrc, aliases, exit codes 126 (not executable) / 127 (command not found)
+What broke and how I fixed it: ./bin/hello -> permission denied (126) -> chmod +x; hello from /tmp -> command not found (127) -> PATH in ~/.zshrc + source; stray ' opened a quote> prompt -> Ctrl+C. Also wrote my own /tmp/myscript.sh (shebang must be line 1). bin/hello written by Claude (hybrid mode). Warm-ups deferred to Day 11.
+Status: complete
