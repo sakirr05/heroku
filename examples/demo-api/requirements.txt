@@ -1,0 +1,3 @@
+# The file that makes the python buildpack fire.
+fastapi>=0.110
+uvicorn>=0.27

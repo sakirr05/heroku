@@ -1,0 +1,40 @@
+# Per-app nginx server block for a process-based app (python, node, ...).
+#
+# Rendered with envsubst and an EXPLICIT variable list:
+#
+#   envsubst '${APP} ${PORT}' < nginx-proxy.conf.tmpl > sites-enabled/APP.conf
+#
+# The explicit list is not optional. Bare `envsubst` substitutes every
+# $NAME it finds, which would eat nginx's own runtime variables - $host,
+# $remote_addr, $proxy_add_x_forwarded_for - and silently produce a config
+# with empty header values.
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ${APP}.lab;
+
+    access_log /var/log/nginx/${APP}.access.log;
+    error_log  /var/log/nginx/${APP}.error.log;
+
+    # Heroku's router answers on one hostname per app and forwards to a dyno
+    # on a private port. This is that, with one app per server_name.
+    location / {
+        proxy_pass http://127.0.0.1:${PORT};
+        proxy_http_version 1.1;
+
+        # Without these the app sees every request as coming from 127.0.0.1
+        # over http, which breaks redirects and client-IP logging.
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        # WebSocket upgrades.
+        proxy_set_header Upgrade    $http_upgrade;
+        proxy_set_header Connection "upgrade";
+
+        proxy_connect_timeout 5s;
+        proxy_read_timeout    30s;
+    }
+}

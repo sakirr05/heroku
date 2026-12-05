@@ -1,12 +1,31 @@
-# secrets: never commit
-*.env
+# Secrets and credentials - never committed. See section 7 of the safety rules.
 *.key
+*.crt
 *.pem
+*.csr
+*.srl
+env
+.heroky-lab-secrets/
 
-# editor / OS junk
+# VM disks and firmware state
+*.qcow2
+*.raw
+*.fd
+*.iso
+
+# Build output and dependencies
+node_modules/
+dist/
+build/
+venv/
+__pycache__/
+*.pyc
+.venv/
+
+# Editor and OS noise
 *.swp
 *~
+.DS_Store
 
-# Claude Code local settings
-.claude/
-
+# The mentor instructions are local-only.
+CLAUDE.md

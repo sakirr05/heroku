@@ -1,0 +1,4 @@
+# Heroku's Procfile, supported by lib/buildpack.sh. The "web" process is the
+# one nginx proxies to. $PORT is expanded at start time from the app's env
+# file, not when the release is built.
+web: uvicorn app:app --host 127.0.0.1 --port $PORT

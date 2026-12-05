@@ -195,7 +195,16 @@ check_restart_loops() {
 # port-taken (and anything that stops nginx binding)
 check_ports() {
     local rc=0 spec port want owner
-    for spec in $EXPECTED_PORTS; do
+    local expected="$EXPECTED_PORTS"
+
+    # 443 is only expected once some app has TLS switched on. Checking for it
+    # unconditionally would make doctor fail on a correctly configured
+    # plain-http server.
+    if compgen -G "/etc/heroky/tls/*.enabled" >/dev/null 2>&1; then
+        expected="$expected 443:nginx"
+    fi
+
+    for spec in $expected; do
         port="${spec%%:*}"
         want="${spec##*:}"
         [ "$want" = "$port" ] && want=""
@@ -216,12 +225,15 @@ check_ports() {
     return "$rc"
 }
 
-# bad-perms (403), and any app-level breakage that still returns a page
+# bad-perms (403), and any app-level breakage that still returns a page.
+# Hits the proxy's own health endpoint on the catch-all server rather than
+# "/", so the result does not change meaning the moment an app claims the
+# default server or turns on an https redirect.
 check_http() {
     local code
     code="$(curl -s -o /dev/null -m "$HTTP_TIMEOUT" \
-            -w '%{http_code}' http://localhost/ 2>/dev/null || echo 000)"
-    printf 'GET http://localhost/ -> %s\n' "$code"
+            -w '%{http_code}' http://localhost/healthz 2>/dev/null || echo 000)"
+    printf 'GET http://localhost/healthz -> %s\n' "$code"
     case "$code" in
         2* | 3*) return 0 ;;
         000) return 2 ;;

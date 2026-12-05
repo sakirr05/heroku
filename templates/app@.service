@@ -1,0 +1,82 @@
+# A systemd template unit: one file serves every app.
+#
+# The "@" makes this a template, and %i is whatever follows the @ when it is
+# started - `systemctl start app@demo-api` sets %i to "demo-api". Without
+# templates this repo would need one near-identical unit file per app, and
+# adding an app would mean generating and shipping another one.
+#
+# This is the dyno. systemd supervises it, restarts it when it dies, caps its
+# resources, and gives it an isolated view of the filesystem.
+
+[Unit]
+Description=heroky app %i
+Documentation=file:/opt/heroky/docs/architecture.md
+After=network.target
+# Stop trying if it fails 5 times in 60s, so a broken release ends up visibly
+# "failed" instead of hiding inside an endless restart loop.
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+
+# One Linux user per app. This is the isolation boundary: an app cannot read
+# its neighbour's config vars because it is a different uid, and the env file
+# is mode 600.
+User=%i
+Group=%i
+
+# Both of these point through the "current" symlink, which systemd resolves
+# when the service starts. Flipping the symlink and restarting is therefore
+# all a deploy has to do.
+WorkingDirectory=/srv/apps/%i/current
+EnvironmentFile=/srv/apps/%i/env
+
+# The buildpack writes this script, so the unit does not need to know whether
+# the app is uvicorn, gunicorn or anything else.
+ExecStart=/srv/apps/%i/current/.heroky/start
+
+Restart=always
+RestartSec=2
+
+# --- resource limits (the cgroup) ----------------------------------------
+# A leaking app kills itself instead of the server. MemoryMax is a hard cap
+# enforced by the kernel's memory cgroup; exceeding it triggers an OOM kill
+# scoped to this unit, which is what INCIDENTS.md #4 demonstrates.
+Slice=heroky.slice
+MemoryMax=256M
+MemoryHigh=200M
+CPUQuota=50%
+TasksMax=64
+
+# --- sandboxing -----------------------------------------------------------
+# Measured before and after in docs/security-hardening.md.
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=no
+RemoveIPC=yes
+# Only the address families a web app needs. AF_UNIX stays for logging.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+# ProtectSystem=strict makes everything read-only, so name the one place the
+# app is allowed to write.
+ReadWritePaths=/srv/apps/%i/shared
+
+[Install]
+WantedBy=multi-user.target

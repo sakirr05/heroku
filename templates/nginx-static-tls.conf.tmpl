@@ -1,0 +1,40 @@
+# Per-app server block for a static app, over TLS.
+#
+# Rendered with: envsubst '${APP} ${DOCROOT}'
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ${APP}.lab;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name ${APP}.lab;
+
+    ssl_certificate     /etc/heroky/tls/${APP}.crt;
+    ssl_certificate_key /etc/heroky/tls/${APP}.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers off;
+    ssl_session_cache shared:SSL:2m;
+    ssl_session_timeout 1h;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+
+    root ${DOCROOT};
+    index index.html;
+
+    access_log /var/log/nginx/${APP}.access.log;
+    error_log  /var/log/nginx/${APP}.error.log;
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+
+    location /assets/ {
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        try_files $uri =404;
+    }
+}

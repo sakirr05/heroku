@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+#
+# post-receive - the hook that turns `git push` into a deploy.
+#
+# Installed into /srv/git/<app>.git/hooks/post-receive by heroky apps:create,
+# with @APP@ substituted. It runs as the git user, after the
+# objects have been received and the refs updated.
+#
+# git feeds it one line per updated ref on stdin:
+#
+#     <old-sha> <new-sha> <refname>
+#
+set -euo pipefail
+
+APP="@APP@"
+DEPLOY_BRANCH="${DEPLOY_BRANCH:-main}"
+
+# Everything the hook prints is streamed back to the pushing client, which is
+# why a deploy's progress shows up in the `git push` output. The "----->"
+# prefix is Heroku's convention and makes the platform's own lines easy to
+# tell apart from git's.
+# The format string must not start with a dash: printf would read "----->"
+# as an option. Pass it as an argument instead.
+say() { printf '%s %s\n' '----->' "$*"; }
+
+deployed=0
+
+while read -r _old new ref; do
+    branch="${ref#refs/heads/}"
+
+    if [ "$branch" != "$DEPLOY_BRANCH" ]; then
+        say "ignoring $branch (only $DEPLOY_BRANCH is deployed)"
+        continue
+    fi
+
+    # An all-zero new sha means the branch was deleted, not pushed.
+    case "$new" in
+        0000000000000000000000000000000000000000)
+            say "$branch was deleted, nothing to deploy"
+            continue
+            ;;
+    esac
+
+    say "received ${new:0:8} on $branch"
+    say "building $APP"
+
+    # The git user is deliberately unprivileged: it cannot create users, write
+    # systemd units or reload nginx. One tightly scoped sudoers rule lets it
+    # run this single subcommand as root, and nothing else.
+    #
+    #   git ALL=(root) NOPASSWD: /usr/local/bin/heroky _deploy *
+    if sudo -n /usr/local/bin/heroky _deploy "$APP" "$new"; then
+        deployed=1
+        say "deployed $APP"
+        say "http://$APP.lab/"
+    else
+        say "DEPLOY FAILED - the previous release is still live"
+        say "logs: heroky logs $APP"
+        # A non-zero exit here makes `git push` report failure, which is what
+        # you want: the push succeeded but the deploy did not, and the person
+        # pushing needs to know.
+        exit 1
+    fi
+done
+
+[ "$deployed" -eq 1 ] || say "nothing deployed"

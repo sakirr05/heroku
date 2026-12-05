@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+#
+# heroky - a mini-Heroku built out of plain Linux tools.
+#
+# Subcommands use Heroku's colon convention (apps:create, config:set) so the
+# muscle memory transfers.
+#
+set -euo pipefail
+
+HEROKY_LIB="${HEROKY_LIB:-/opt/heroky}"
+# shellcheck source=lib/common.sh
+. "$HEROKY_LIB/lib/common.sh"
+# shellcheck source=lib/apps.sh
+. "$HEROKY_LIB/lib/apps.sh"
+
+usage() {
+    cat <<USAGE
+${C_BOLD}heroky${C_RESET} - deploy apps with git push
+
+${C_BOLD}apps${C_RESET}
+  heroky apps                       list apps, their buildpack and state
+  heroky apps:create <app>          create the user, dirs, env file and repo
+  heroky apps:destroy <app>         remove an app and everything it owns
+
+${C_BOLD}config vars${C_RESET}
+  heroky config <app>               show every config var
+  heroky config:set <app> K=V ...   set vars (mode 600) and restart
+  heroky config:get <app> <KEY>     print one value
+  heroky config:unset <app> <KEY>   remove a var and restart
+
+${C_BOLD}releases${C_RESET}
+  heroky releases <app>             list releases, newest first
+  heroky rollback <app> [release]   switch back (default: the previous one)
+  heroky deploy <app> [ref]         build and release without a push
+
+${C_BOLD}tls${C_RESET}
+  heroky tls:enable <app>           issue a cert and redirect http to https
+  heroky tls:disable <app>          back to plain http
+  heroky ca:export                  print the lab CA certificate
+
+${C_BOLD}operations${C_RESET}
+  heroky ps [app]                   unit state
+  heroky logs <app> [-f] [-n N]     journal for the app
+  heroky restart <app>              restart the app
+  heroky doctor                     run the health checks
+  heroky break <fault>              inject a fault (lab machines only)
+
+Deploying is a git push:
+  git remote add lab1 git@lab1:/srv/git/<app>.git
+  git push lab1 main
+USAGE
+}
+
+need_root() {
+    [ "$(id -u)" -eq 0 ] || die "'$1' needs root; re-run with sudo"
+}
+
+main() {
+    local cmd="${1:-help}"
+    shift || true
+
+    case "$cmd" in
+        apps | apps:list)
+            app_list
+            ;;
+        apps:create)
+            need_root "$cmd"
+            app_create "${1:?usage: heroky apps:create <app>}"
+            ;;
+        apps:destroy)
+            need_root "$cmd"
+            local app="${1:?usage: heroky apps:destroy <app>}"
+            confirm "Destroy '$app' and all of its releases?" || die "cancelled"
+            app_destroy "$app"
+            ;;
+
+        config)
+            app_config_get "${1:?usage: heroky config <app>}"
+            ;;
+        config:set)
+            need_root "$cmd"
+            local app="${1:?usage: heroky config:set <app> KEY=VALUE ...}"
+            shift
+            [ $# -gt 0 ] || die "give at least one KEY=VALUE"
+            app_config_set "$app" "$@"
+            ;;
+        config:get)
+            app_config_get "${1:?app}" "${2:?key}"
+            ;;
+        config:unset)
+            need_root "$cmd"
+            app_config_unset "${1:?app}" "${2:?key}"
+            ;;
+
+        releases)
+            app_releases "${1:?usage: heroky releases <app>}"
+            ;;
+        rollback)
+            need_root "$cmd"
+            app_rollback "${1:?usage: heroky rollback <app> [release]}" "${2:-}"
+            ;;
+        deploy | _deploy)
+            # _deploy is the name the post-receive hook calls through sudo.
+            # The sudoers rule permits exactly this one subcommand, so a
+            # compromised git user cannot run anything else as root.
+            need_root "$cmd"
+            app_deploy "${1:?usage: heroky deploy <app> [ref]}" "${2:-HEAD}"
+            ;;
+
+        ps)
+            app_ps "${1:-}"
+            ;;
+        logs)
+            local app="${1:?usage: heroky logs <app> [journalctl options]}"
+            shift
+            app_logs "$app" "${@:---no-pager -n 50}"
+            ;;
+        restart)
+            need_root "$cmd"
+            app_restart "${1:?usage: heroky restart <app>}"
+            ;;
+
+        tls:enable)
+            need_root "$cmd"
+            app_tls_enable "${1:?usage: heroky tls:enable <app>}"
+            ;;
+        tls:disable)
+            need_root "$cmd"
+            app_tls_disable "${1:?usage: heroky tls:disable <app>}"
+            ;;
+        ca:export)
+            # The CA certificate is public; the key never leaves the server.
+            cat "${TLS_DIR:-/etc/heroky/tls}/lab-ca.crt"
+            ;;
+
+        doctor)
+            exec "$HEROKY_LIB/bin/heroky-doctor" "$@"
+            ;;
+        break)
+            exec "$HEROKY_LIB/bin/heroky-break" "$@"
+            ;;
+
+        help | -h | --help)
+            usage
+            ;;
+        *)
+            err "unknown command: $cmd"
+            echo
+            usage
+            exit 2
+            ;;
+    esac
+}
+
+main "$@"

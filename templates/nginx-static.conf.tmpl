@@ -1,0 +1,35 @@
+# Per-app nginx server block for a static app (a built single-page app).
+#
+# No proxy and no service unit: nginx reads the build output straight off
+# disk, which is both faster and one less thing to supervise.
+#
+# Rendered with: envsubst '${APP} ${DOCROOT}'
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ${APP}.lab;
+
+    # Points through the "current" symlink, so a deploy that flips the
+    # symlink is picked up with no nginx reload at all.
+    root ${DOCROOT};
+    index index.html;
+
+    access_log /var/log/nginx/${APP}.access.log;
+    error_log  /var/log/nginx/${APP}.error.log;
+
+    # A single-page app routes in the browser, so any unknown path must
+    # still return index.html rather than a 404.
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+
+    # Vite emits content-hashed filenames, so these can be cached forever.
+    # One header, not two: `expires 1y` already emits a Cache-Control
+    # max-age, so adding another add_header Cache-Control sends the header
+    # twice and leaves the client to pick.
+    location /assets/ {
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        try_files $uri =404;
+    }
+}

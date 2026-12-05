@@ -1,0 +1,14 @@
+# A slice is a cgroup that groups units together, so limits can be applied to
+# all apps at once as well as per app. Without this, one app's CPUQuota says
+# nothing about what every app together may consume.
+[Unit]
+Description=heroky application slice
+Before=slices.target
+
+[Slice]
+# All apps combined: at most 2 cores' worth of CPU and 1G of memory.
+CPUQuota=200%
+MemoryMax=1G
+MemoryAccounting=yes
+CPUAccounting=yes
+TasksMax=512

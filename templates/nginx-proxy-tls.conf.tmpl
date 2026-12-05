@@ -1,0 +1,46 @@
+# Per-app server block for a proxied app, over TLS.
+#
+# Rendered with: envsubst '${APP} ${PORT}'
+
+# Everything on port 80 is redirected. The app itself never sees plain http.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ${APP}.lab;
+    # 301 is permanent and browsers cache it hard. Use 302 while testing a
+    # certificate, or you will be stuck on https even after reverting.
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name ${APP}.lab;
+
+    ssl_certificate     /etc/heroky/tls/${APP}.crt;
+    ssl_certificate_key /etc/heroky/tls/${APP}.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers off;
+    ssl_session_cache shared:SSL:2m;
+    ssl_session_timeout 1h;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+
+    access_log /var/log/nginx/${APP}.access.log;
+    error_log  /var/log/nginx/${APP}.error.log;
+
+    location / {
+        proxy_pass http://127.0.0.1:${PORT};
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        # The app needs to know the ORIGINAL scheme, not the http it is
+        # being proxied over, or every redirect it generates drops to http.
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Upgrade    $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_connect_timeout 5s;
+        proxy_read_timeout    30s;
+    }
+}

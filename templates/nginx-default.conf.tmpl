@@ -1,0 +1,29 @@
+# The catch-all server, installed as sites-enabled/00-default.conf.
+#
+# Why this exists: nginx treats the FIRST server block with a matching
+# listen as the default for any request whose Host header matches no
+# server_name. Once per-app blocks are included, whichever app sorts first
+# would quietly become the default and answer for unknown hostnames - so
+# `curl localhost` would get redirected into some unrelated app.
+#
+# Claiming default_server explicitly removes that accident. 404 rather than
+# 444 so that a health check gets an answer instead of a dropped connection.
+
+server {
+    listen 80 default_server;
+    listen [::]:80 default_server;
+    server_name _;
+
+    access_log /var/log/nginx/default.access.log;
+
+    # Liveness for the proxy itself, independent of any app.
+    location = /healthz {
+        access_log off;
+        add_header Content-Type text/plain;
+        return 200 "nginx ok\n";
+    }
+
+    location / {
+        return 404 "no app is configured for this hostname\n";
+    }
+}
