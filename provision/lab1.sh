@@ -47,7 +47,7 @@ PUBKEY_SOURCE="/home/$ADMIN_USER/.ssh/authorized_keys"
 # ---------------------------------------------------------------- packages
 
 PACKAGES=(nginx git python python-pip nodejs npm cronie zstd rsync lsof bind
-          inetutils openssl)
+          inetutils openssl nftables postgresql)
 
 install_packages() {
     log "packages"
@@ -111,6 +111,7 @@ setup_git_user() {
         ensure_dir "$HEROKY_REPOS" 755 "$GIT_USER" "$GIT_USER"
     track "app root $HEROKY_APPS" ensure_dir "$HEROKY_APPS" 755 root root
     track "state dir /var/lib/heroky" ensure_dir /var/lib/heroky 755 root root
+    track "backup dir $HEROKY_BACKUPS" ensure_dir "$HEROKY_BACKUPS" 700 root root
     track "tls dir /etc/heroky/tls" ensure_dir /etc/heroky/tls 700 root root
 
     # The deploy key: whoever can ssh as the admin can also push.
@@ -202,6 +203,81 @@ setup_nginx() {
     fi
 }
 
+# --------------------------------------------------------------- postgresql
+
+PG_DATA=/var/lib/postgres/data
+
+setup_postgres() {
+    log "postgresql"
+
+    # initdb refuses to run over an existing cluster, and running it twice
+    # would destroy data, so the emptiness check is the whole idempotency
+    # guard here.
+    if [ ! -f "$PG_DATA/PG_VERSION" ]; then
+        ensure_dir "$PG_DATA" 700 postgres postgres >/dev/null || true
+        # --data-checksums costs a little CPU and detects silent corruption.
+        # It can only be chosen at initdb time, never afterwards.
+        runuser -u postgres -- initdb --locale=en_US.UTF-8 \
+            --encoding=UTF8 --data-checksums -D "$PG_DATA" >/dev/null
+        changed "initialised the postgres cluster"
+    else
+        dim "already done: postgres cluster initialised"
+    fi
+
+    # scram-sha-256 for TCP connections. Arch ships "trust" for 127.0.0.1,
+    # which would let any local user connect as any role without a password
+    # and make per-app DATABASE_URLs meaningless.
+    local hba="$PG_DATA/pg_hba.conf"
+    if [ -f "$hba" ] && grep -qE '^host.*(127\.0\.0\.1|::1).*trust' "$hba"; then
+        cp -a "$hba" "$hba.heroky-backup"
+        # Delimiter is '#', not '|': the pattern itself uses | for the
+        # IPv4/IPv6 alternation, which sed would read as the delimiter.
+        sed -i -E 's#^(host[[:space:]]+all[[:space:]]+all[[:space:]]+(127\.0\.0\.1/32|::1/128)[[:space:]]+)trust#\1scram-sha-256#' "$hba"
+        changed "switched local TCP auth from trust to scram-sha-256"
+    else
+        dim "already done: postgres TCP auth is not trust"
+    fi
+
+    track "postgresql enabled" ensure_enabled postgresql.service
+    if ! systemctl is-active --quiet postgresql; then
+        systemctl start postgresql
+        changed "started postgresql"
+    fi
+}
+
+# ------------------------------------------------------------------ firewall
+
+setup_firewall() {
+    log "firewall"
+
+    if ! cmp -s "$HEROKY_LIB/provision/nftables.conf" /etc/nftables.conf; then
+        cp -a /etc/nftables.conf /etc/nftables.conf.heroky-backup 2>/dev/null || true
+        install -m 644 "$HEROKY_LIB/provision/nftables.conf" /etc/nftables.conf
+
+        # Check the ruleset parses BEFORE committing to it. A ruleset with
+        # policy drop and a typo in the ssh rule locks you out of a remote
+        # machine permanently.
+        if ! nft -c -f /etc/nftables.conf >/dev/null 2>&1; then
+            mv -f /etc/nftables.conf.heroky-backup /etc/nftables.conf 2>/dev/null || true
+            die "nftables ruleset failed its dry run; nothing loaded"
+        fi
+        changed "installed /etc/nftables.conf"
+    else
+        dim "already done: /etc/nftables.conf"
+    fi
+
+    track "nftables enabled" ensure_enabled nftables.service
+
+    # Reload only when the running ruleset lacks our marker, so a second run
+    # does not drop connections by flushing and rebuilding for no reason.
+    if ! nft list ruleset 2>/dev/null | grep -q "dropped by policy"; then
+        systemctl restart nftables.service
+        changed "loaded the firewall ruleset"
+    else
+        dim "already done: firewall ruleset is live"
+    fi
+}
+
 # ---------------------------------------------------------------- systemd
 
 install_unit() {
@@ -223,6 +299,8 @@ setup_systemd() {
     install_unit "$HEROKY_LIB/templates/heroky.slice"        'heroky.slice'          && reload=1
     install_unit "$HEROKY_LIB/templates/heroky-doctor.service" 'heroky-doctor.service' && reload=1
     install_unit "$HEROKY_LIB/templates/heroky-doctor.timer" 'heroky-doctor.timer'   && reload=1
+    install_unit "$HEROKY_LIB/templates/heroky-backup.service" 'heroky-backup.service' && reload=1
+    install_unit "$HEROKY_LIB/templates/heroky-backup.timer"  'heroky-backup.timer'   && reload=1
 
     if [ "$reload" -eq 1 ]; then
         systemctl daemon-reload
@@ -232,6 +310,22 @@ setup_systemd() {
     track "heroky-doctor.timer enabled" ensure_enabled heroky-doctor.timer
     systemctl is-active --quiet heroky-doctor.timer \
         || { systemctl start heroky-doctor.timer; changed "started the doctor timer"; }
+
+    track "heroky-backup.timer enabled" ensure_enabled heroky-backup.timer
+    systemctl is-active --quiet heroky-backup.timer \
+        || { systemctl start heroky-backup.timer; changed "started the backup timer"; }
+
+    # The key lab1 uses to reach the backup host. Generated here so a fresh
+    # provision produces one; authorising it on lab2 is a separate step
+    # because it needs access to the other machine.
+    if [ ! -f /root/.ssh/id_ed25519 ]; then
+        ensure_dir /root/.ssh 700 root root >/dev/null || true
+        ssh-keygen -q -t ed25519 -N '' -C "heroky-backup@$(cat /proc/sys/kernel/hostname)" \
+            -f /root/.ssh/id_ed25519
+        changed "generated the backup ssh key"
+    else
+        dim "already done: backup ssh key"
+    fi
 
     track "cronie enabled" ensure_enabled cronie.service
     systemctl is-active --quiet cronie \
@@ -280,6 +374,8 @@ main() {
     setup_git_user
     setup_sudoers
     setup_nginx
+    setup_postgres
+    setup_firewall
     setup_systemd
     setup_entrypoints
 

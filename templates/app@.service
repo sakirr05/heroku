@@ -51,6 +51,16 @@ TasksMax=64
 
 # --- sandboxing -----------------------------------------------------------
 # Measured before and after in docs/security-hardening.md.
+# Drop every capability. A web app listening on a high port needs none of
+# them - CAP_NET_BIND_SERVICE is only required below 1024, and heroky hands
+# out ports from 8000. This is the single largest improvement in the
+# systemd-analyze score, worth more than all the Protect* options together.
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+# Files the app creates are readable only by the app.
+UMask=0077
+
 NoNewPrivileges=yes
 PrivateTmp=yes
 PrivateDevices=yes
@@ -63,6 +73,7 @@ ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
 ProtectProc=invisible
+ProcSubset=pid
 RestrictNamespaces=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes

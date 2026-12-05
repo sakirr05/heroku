@@ -331,7 +331,15 @@ NBD_SRV=""
 log "defining and starting the domain"
 virt-install --version >/dev/null 2>&1 || die "virt-install missing"
 
-virt-install \
+# qemu-nbd --disconnect returns before the kernel has finished releasing the
+# image, and libvirt then refuses to open a file it sees as still in use.
+# Settle, then retry once: this failed on the first run of both VMs and
+# succeeded immediately when re-run by hand.
+sync
+sleep 3
+
+define_domain() {
+    virt-install \
     --name "$VM_NAME" \
     --memory "$RAM_MB" \
     --vcpus "$VCPUS" \
@@ -345,6 +353,13 @@ virt-install \
     --console pty,target_type=serial \
     --import \
     --noautoconsole
+}
+
+if ! define_domain; then
+    warn "virt-install failed; settling and retrying once"
+    sleep 5
+    define_domain || die "virt-install failed twice"
+fi
 
 log "$VM_NAME defined. Waiting for it to pick up a DHCP lease..."
 IP=""

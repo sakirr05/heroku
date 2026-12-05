@@ -12,6 +12,10 @@ HEROKY_LIB="${HEROKY_LIB:-/opt/heroky}"
 . "$HEROKY_LIB/lib/common.sh"
 # shellcheck source=lib/apps.sh
 . "$HEROKY_LIB/lib/apps.sh"
+# shellcheck source=lib/db.sh
+. "$HEROKY_LIB/lib/db.sh"
+# shellcheck source=lib/backup.sh
+. "$HEROKY_LIB/lib/backup.sh"
 
 usage() {
     cat <<USAGE
@@ -32,6 +36,16 @@ ${C_BOLD}releases${C_RESET}
   heroky releases <app>             list releases, newest first
   heroky rollback <app> [release]   switch back (default: the previous one)
   heroky deploy <app> [ref]         build and release without a push
+
+${C_BOLD}backups${C_RESET}
+  heroky backup:run                 archive, dump and ship to the backup host
+  heroky backup:list                list local backups
+  heroky backup:restore <stamp>     restore config, repos and databases
+
+${C_BOLD}database add-on${C_RESET}
+  heroky db:create <app>            role + database + DATABASE_URL
+  heroky db:destroy <app>           drop them
+  heroky db                         list databases, owners and sizes
 
 ${C_BOLD}tls${C_RESET}
   heroky tls:enable <app>           issue a cert and redirect http to https
@@ -118,6 +132,32 @@ main() {
         restart)
             need_root "$cmd"
             app_restart "${1:?usage: heroky restart <app>}"
+            ;;
+
+        backup:run)
+            need_root "$cmd"
+            backup_run
+            ;;
+        backup:list)
+            need_root "$cmd"
+            backup_list
+            ;;
+        backup:restore)
+            need_root "$cmd"
+            backup_restore "${1:?usage: heroky backup:restore <stamp> [app]}" "${2:-}"
+            ;;
+
+        db:create)
+            need_root "$cmd"
+            db_create "${1:?usage: heroky db:create <app>}"
+            ;;
+        db:destroy)
+            need_root "$cmd"
+            db_destroy "${1:?usage: heroky db:destroy <app>}"
+            ;;
+        db | db:list)
+            need_root "$cmd"
+            db_list
             ;;
 
         tls:enable)

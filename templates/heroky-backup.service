@@ -1,0 +1,17 @@
+[Unit]
+Description=heroky backup to the off-host backup server
+Documentation=file:/opt/heroky/docs/restore-drill.md
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/heroky backup:run
+# A backup that cannot reach lab2 should be visible as a failure, unlike
+# doctor where a non-zero exit is the normal "it found something" case.
+StandardOutput=journal
+StandardError=journal
+# Backups read everything and compete with the apps for IO, so give them
+# the lowest priority rather than letting them slow the site down.
+Nice=10
+IOSchedulingClass=idle

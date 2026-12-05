@@ -1,0 +1,16 @@
+[Unit]
+Description=Run a heroky backup daily
+
+[Timer]
+# OnCalendar for a backup, not OnUnitActiveSec: a backup should happen at a
+# known time of day, and if the machine was off at 03:15 then Persistent=true
+# runs it at the next boot instead of skipping the day entirely.
+OnCalendar=*-*-* 03:15:00
+# Spread the start over 20 minutes. With many machines on one timer, a
+# synchronised stampede is its own outage.
+RandomizedDelaySec=20m
+Persistent=true
+AccuracySec=1m
+
+[Install]
+WantedBy=timers.target
