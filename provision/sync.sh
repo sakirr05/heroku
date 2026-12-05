@@ -3,7 +3,7 @@
 # sync.sh - copy this repo to a lab VM and link its entrypoints into PATH.
 #
 # The platform lives at /opt/heroky on the server; bin/heroky, bin/break and
-# bin/doctor are symlinked into /usr/local/bin so they work as plain commands.
+# bin/heroky-doctor are symlinked into /usr/local/bin.
 # Day 48 replaces this with a real pacman package.
 #
 # Usage: ./provision/sync.sh [vm]        (default: lab1)
@@ -29,11 +29,18 @@ rsync -a --delete \
     --exclude '.heroky-lab-secrets' \
     "$REPO_ROOT/" "$VM:$DEST/"
 
+# Install the entrypoints. Note the name: `break` is a bash reserved word, so
+# a command called `break` can never be invoked as a bare word. The tool is
+# installed as heroky-break instead, and `heroky break ...` dispatches to it.
 # shellcheck disable=SC2029
-ssh "$VM" "sudo chmod +x $DEST/bin/* $DEST/provision/*.sh 2>/dev/null || true
-           for f in heroky break doctor; do
-               [ -f $DEST/bin/\$f ] && sudo ln -sfn $DEST/bin/\$f /usr/local/bin/\$f
-           done
-           true"
+ssh "$VM" "
+    sudo chmod +x $DEST/bin/* $DEST/provision/*.sh 2>/dev/null || true
+    for f in heroky heroky-break heroky-doctor; do
+        [ -f $DEST/bin/\$f ] && sudo ln -sfn $DEST/bin/\$f /usr/local/bin/\$f
+    done
+    [ -f $DEST/bin/heroky-doctor ] && sudo ln -sfn $DEST/bin/heroky-doctor /usr/local/bin/doctor
+    sudo rm -f /usr/local/bin/break
+    true
+"
 
 log "synced. entrypoints: $(ssh "$VM" 'ls /usr/local/bin 2>/dev/null | tr "\n" " "')"

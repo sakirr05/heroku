@@ -1,0 +1,485 @@
+#!/usr/bin/env bash
+#
+# heroky-break - inject a realistic fault into a lab machine.
+#
+# The point of this tool is to make diagnosis practice repeatable. Each fault
+# mimics something that actually takes production down, and each one is
+# diagnosable with standard tools: df, ss, lsof, journalctl, nginx -t, dig.
+#
+# Safety: this refuses to run anywhere except a host whose name starts with
+# "lab". See require_lab_host in lib/common.sh. Take a VM snapshot first.
+#
+# The companion tool is `doctor`, which must detect these faults WITHOUT
+# reading break's state file - otherwise the scoreboard would be a lie.
+#
+set -euo pipefail
+
+HEROKY_LIB="${HEROKY_LIB:-/opt/heroky}"
+# shellcheck source=lib/common.sh
+. "$HEROKY_LIB/lib/common.sh"
+
+STATE_DIR=/var/lib/heroky
+STATE_FILE="$STATE_DIR/break.state"
+BACKUP_DIR="$STATE_DIR/break-backups"
+
+FAULTS=(
+    disk-full
+    inodes-full
+    cpu-hog
+    mem-hog
+    bad-perms
+    port-taken
+    nginx-badconf
+    dns-broken
+    net-broken
+    deleted-held-open
+    fstab-missing
+    crashloop
+)
+
+declare -A FAULT_DESC=(
+    [disk-full]="fill /srv so deploys and writes fail"
+    [inodes-full]="exhaust inodes on /srv while bytes remain free"
+    [cpu-hog]="four runaway busy loops, load average climbs"
+    [mem-hog]="a process that allocates until the kernel OOM-kills it"
+    [bad-perms]="make the web root unreadable, nginx returns 403"
+    [port-taken]="squat on nginx's port so it cannot bind"
+    [nginx-badconf]="write an invalid directive into the nginx config"
+    [dns-broken]="poison resolved, the link DNS and resolv.conf"
+    [net-broken]="delete the default route"
+    [deleted-held-open]="delete a large file a process still holds open"
+    [fstab-missing]="unmount /srv and comment out its fstab entry"
+    [crashloop]="a unit that exits non-zero and is restarted forever"
+)
+
+# --------------------------------------------------------------------- state
+
+record_state() {
+    mkdir -p "$STATE_DIR"
+    printf '%s\t%s\n' "$(date -Is)" "$1" >> "$STATE_FILE"
+}
+
+backup_file() {
+    local src="$1" dest
+    mkdir -p "$BACKUP_DIR"
+    dest="$BACKUP_DIR/$(echo "$src" | tr '/' '_')"
+    [ -e "$dest" ] || cp -a "$src" "$dest"
+}
+
+restore_file() {
+    local src="$1" dest
+    dest="$BACKUP_DIR/$(echo "$src" | tr '/' '_')"
+    if [ -e "$dest" ]; then
+        cp -a "$dest" "$src"
+        rm -f "$dest"
+        return 0
+    fi
+    return 1
+}
+
+# -------------------------------------------------------------------- faults
+
+break_disk_full() {
+    ensure_dir "$HEROKY_ROOT/.break" 755 >/dev/null || true
+    log "filling $HEROKY_ROOT until it is full"
+    # fallocate is instant: it reserves blocks without writing them. The
+    # loop tops up whatever is left after the big allocation.
+    local avail
+    avail="$(df --output=avail -k "$HEROKY_ROOT" | tail -1 | tr -d ' ')"
+    fallocate -l "$((avail - 64))K" "$HEROKY_ROOT/.break/ballast" 2>/dev/null \
+        || dd if=/dev/zero of="$HEROKY_ROOT/.break/ballast" bs=1M count=$((avail / 1024)) 2>/dev/null \
+        || true
+    # Consume the last few blocks so the filesystem reports 100%.
+    dd if=/dev/zero of="$HEROKY_ROOT/.break/ballast2" bs=4k 2>/dev/null || true
+    df -h "$HEROKY_ROOT" | tail -1
+}
+
+heal_disk_full() {
+    rm -f "$HEROKY_ROOT/.break/ballast" "$HEROKY_ROOT/.break/ballast2"
+    rmdir "$HEROKY_ROOT/.break" 2>/dev/null || true
+}
+
+break_inodes_full() {
+    local dir="$HEROKY_ROOT/.break-inodes"
+    mkdir -p "$dir"
+    local free
+    free="$(df --output=iavail "$HEROKY_ROOT" | tail -1 | tr -d ' ')"
+    log "creating $((free - 100)) empty files to exhaust inodes on $HEROKY_ROOT"
+    # xargs batches hundreds of names into each touch, which is the
+    # difference between seconds and minutes.
+    seq 1 "$((free - 100))" \
+        | sed "s|^|$dir/f|" \
+        | xargs -n 500 touch 2>/dev/null || true
+    df -i "$HEROKY_ROOT" | tail -1
+}
+
+heal_inodes_full() {
+    local dir="$HEROKY_ROOT/.break-inodes"
+    [ -d "$dir" ] || return 0
+    log "removing the inode ballast (this takes a moment)"
+    find "$dir" -type f -delete
+    rmdir "$dir" 2>/dev/null || true
+}
+
+break_cpu_hog() {
+    log "starting 4 busy loops as transient units"
+    local i
+    for i in 1 2 3 4; do
+        systemd-run --unit="break-cpu-$i" --quiet \
+            --property=CPUAccounting=yes \
+            bash -c 'while :; do :; done' >/dev/null
+    done
+    sleep 3
+    cat /proc/loadavg
+}
+
+heal_cpu_hog() {
+    local i
+    for i in 1 2 3 4; do
+        systemctl stop "break-cpu-$i" 2>/dev/null || true
+        systemctl reset-failed "break-cpu-$i" 2>/dev/null || true
+    done
+}
+
+break_mem_hog() {
+    log "allocating memory inside a 256M cgroup until the kernel kills it"
+    # MemoryMax turns this into a *contained* OOM: the kernel kills the hog
+    # and logs it, but sshd and nginx are never at risk. The journal entry
+    # is identical to the one an uncontained OOM produces, which is the
+    # thing worth learning to find.
+    systemd-run --unit=break-mem --quiet --property=MemoryMax=256M \
+        python -c '
+b = []
+while True:
+    b.append(bytearray(8 * 1024 * 1024))
+' >/dev/null 2>&1 || true
+    sleep 6
+    systemctl is-failed break-mem >/dev/null 2>&1 && warn "break-mem died (expected)"
+    journalctl -k -n 5 --no-pager | tail -3 || true
+}
+
+heal_mem_hog() {
+    systemctl stop break-mem 2>/dev/null || true
+    systemctl reset-failed break-mem 2>/dev/null || true
+}
+
+break_bad_perms() {
+    local root=/usr/share/nginx/html
+    [ -d "$root" ] || root="$(nginx -T 2>/dev/null | awk '/^\s*root /{print $2; exit}' | tr -d ';')"
+    [ -d "$root" ] || die "could not find the nginx document root"
+    backup_file "$root"
+    log "removing read permission from $root"
+    chmod 000 "$root"
+    ls -ld "$root"
+    curl -s -o /dev/null -w 'curl now sees HTTP %{http_code}\n' localhost/ || true
+}
+
+heal_bad_perms() {
+    local root=/usr/share/nginx/html
+    chmod 755 "$root" 2>/dev/null || true
+    rm -rf "$BACKUP_DIR/_usr_share_nginx_html" 2>/dev/null || true
+}
+
+break_port_taken() {
+    log "stopping nginx and squatting on port 80"
+    systemctl stop nginx || true
+    # A tiny listener that holds the port. systemd-run keeps it off our
+    # process tree so it survives this script exiting.
+    systemd-run --unit=break-port --quiet \
+        python -m http.server 80 --bind 0.0.0.0 >/dev/null 2>&1 || true
+    sleep 2
+    systemctl start nginx 2>&1 | head -2 || true
+    sleep 1
+    systemctl is-active nginx || true
+    ss -ltnp | grep ':80 ' || true
+}
+
+heal_port_taken() {
+    systemctl stop break-port 2>/dev/null || true
+    systemctl reset-failed break-port 2>/dev/null || true
+    sleep 1
+    systemctl restart nginx 2>/dev/null || true
+}
+
+break_nginx_badconf() {
+    local conf=/etc/nginx/nginx.conf
+    backup_file "$conf"
+    log "appending an invalid directive to $conf"
+    printf '\nthis_is_not_a_directive on;\n' >> "$conf"
+    nginx -t 2>&1 | tail -2 || true
+    systemctl reload nginx 2>&1 | head -2 || true
+}
+
+heal_nginx_badconf() {
+    restore_file /etc/nginx/nginx.conf && systemctl reload nginx 2>/dev/null || true
+}
+
+break_dns_broken() {
+    log "breaking name resolution at every layer that matters"
+    # Breaking DNS on a modern systemd box takes three steps, because
+    # /etc/resolv.conf is only one of several places an answer can come from:
+    #
+    #   1. glibc reads /etc/nsswitch.conf, where "resolve" comes before
+    #      "dns". That sends lookups to systemd-resolved over varlink, and
+    #      resolved uses its OWN configuration, not resolv.conf.
+    #   2. resolved prefers the PER-LINK nameserver it learned over DHCP to
+    #      any global DNS= setting, so the link has to be overridden too.
+    #   3. resolved caches answers, so without a flush the old ones keep
+    #      being served and the fault looks like it did not work.
+    #
+    # 203.0.113.0/24 is reserved for documentation: guaranteed to go nowhere.
+    local iface
+    iface="$(ip -o -4 route show default 2>/dev/null | awk '{print $5; exit}')"
+    [ -n "$iface" ] || iface="$(ip -o link 2>/dev/null | awk -F': ' '/: e/{print $2; exit}')"
+    echo "$iface" > "$STATE_DIR/dns.iface"
+
+    mkdir -p /etc/systemd/resolved.conf.d
+    cat > /etc/systemd/resolved.conf.d/90-break.conf <<'DROPIN'
+[Resolve]
+DNS=203.0.113.1
+FallbackDNS=
+DNSSEC=no
+Cache=no
+DROPIN
+    systemctl restart systemd-resolved
+
+    if [ -n "$iface" ]; then
+        resolvectl dns "$iface" 203.0.113.1 2>/dev/null || true
+    fi
+    resolvectl flush-caches 2>/dev/null || true
+
+    # ...and resolv.conf, for tools that parse it directly (dig, host).
+    if [ -L /etc/resolv.conf ]; then
+        readlink /etc/resolv.conf > "$STATE_DIR/resolv.link"
+    fi
+    rm -f /etc/resolv.conf
+    printf 'nameserver 203.0.113.1\noptions timeout:1 attempts:1\n' > /etc/resolv.conf
+
+    sleep 1
+    resolvectl status "$iface" 2>/dev/null | grep -iE 'DNS Servers|Current DNS' | head -2 || true
+}
+
+heal_dns_broken() {
+    local iface=""
+    [ -f "$STATE_DIR/dns.iface" ] && iface="$(cat "$STATE_DIR/dns.iface")"
+
+    rm -f /etc/systemd/resolved.conf.d/90-break.conf
+    rmdir /etc/systemd/resolved.conf.d 2>/dev/null || true
+
+    rm -f /etc/resolv.conf
+    if [ -f "$STATE_DIR/resolv.link" ]; then
+        ln -sf "$(cat "$STATE_DIR/resolv.link")" /etc/resolv.conf
+        rm -f "$STATE_DIR/resolv.link"
+    else
+        ln -sf /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
+    fi
+
+    systemctl restart systemd-resolved 2>/dev/null || true
+    # resolvectl revert drops every per-link override and lets the DHCP-learned
+    # nameserver take effect again.
+    if [ -n "$iface" ]; then
+        resolvectl revert "$iface" 2>/dev/null || true
+    fi
+    systemctl restart systemd-networkd 2>/dev/null || true
+    resolvectl flush-caches 2>/dev/null || true
+    rm -f "$STATE_DIR/dns.iface"
+    sleep 2
+}
+
+break_net_broken() {
+    log "deleting the default route"
+    ip route show default > "$STATE_DIR/default.route" || true
+    ip route del default || warn "no default route to delete"
+    ip route show
+}
+
+heal_net_broken() {
+    if [ -s "$STATE_DIR/default.route" ]; then
+        # shellcheck disable=SC2046
+        ip route add $(cat "$STATE_DIR/default.route") 2>/dev/null || true
+        rm -f "$STATE_DIR/default.route"
+    fi
+    systemctl restart systemd-networkd 2>/dev/null || true
+}
+
+break_deleted_held_open() {
+    local f="$HEROKY_ROOT/.break-held"
+    log "creating a 512M file, holding it open, then deleting it"
+    fallocate -l 512M "$f" 2>/dev/null || dd if=/dev/zero of="$f" bs=1M count=512 2>/dev/null
+    # A process keeps fd 3 open on the file. Unlinking it frees the name but
+    # not the blocks: df shrinks, du finds nothing.
+    systemd-run --unit=break-held --quiet \
+        bash -c "exec 3< '$f'; sleep 86400" >/dev/null
+    sleep 1
+    rm -f "$f"
+    df -h "$HEROKY_ROOT" | tail -1
+    du -sh "$HEROKY_ROOT" 2>/dev/null | tail -1
+}
+
+heal_deleted_held_open() {
+    systemctl stop break-held 2>/dev/null || true
+    systemctl reset-failed break-held 2>/dev/null || true
+}
+
+break_fstab_missing() {
+    log "unmounting /srv and commenting out its fstab entry"
+    backup_file /etc/fstab
+    # Anything still in /srv keeps the mount busy; stop the apps first.
+    systemctl stop 'app@*' 2>/dev/null || true
+    sed -i 's|^\([^#].*[[:space:]]/srv[[:space:]]\)|#\1|' /etc/fstab
+    umount /srv 2>/dev/null || umount -l /srv 2>/dev/null || warn "/srv was busy"
+    findmnt /srv || info "/srv is no longer a mount point"
+    grep srv /etc/fstab || true
+}
+
+heal_fstab_missing() {
+    restore_file /etc/fstab || true
+    systemctl daemon-reload 2>/dev/null || true
+    mount /srv 2>/dev/null || true
+    systemctl start 'app@*' 2>/dev/null || true
+}
+
+break_crashloop() {
+    log "installing a unit that always fails, with Restart=always"
+    cat > /etc/systemd/system/break-crashloop.service <<'UNIT'
+[Unit]
+Description=A service that cannot start (injected by break)
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/bash -c 'echo "cannot reach the database"; exit 1'
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    systemctl daemon-reload
+    systemctl enable --now break-crashloop >/dev/null 2>&1 || true
+    sleep 8
+    systemctl status break-crashloop --no-pager | head -6 || true
+}
+
+heal_crashloop() {
+    systemctl disable --now break-crashloop 2>/dev/null || true
+    rm -f /etc/systemd/system/break-crashloop.service
+    systemctl daemon-reload 2>/dev/null || true
+    systemctl reset-failed break-crashloop 2>/dev/null || true
+}
+
+# ------------------------------------------------------------------ dispatch
+
+# Fault names use dashes; function names use underscores.
+fn_name() {
+    printf '%s' "$1" | tr '-' '_'
+}
+
+inject() {
+    local fault="$1"
+    local fn
+    fn="break_$(fn_name "$fault")"
+
+    if ! declare -F "$fn" >/dev/null; then
+        die "unknown fault: $fault (try --list)"
+    fi
+
+    log "injecting ${C_BOLD}$fault${C_RESET}: ${FAULT_DESC[$fault]}"
+    record_state "$fault"
+    "$fn"
+    echo
+    ok "fault '$fault' is live. Now diagnose it, then: break --heal $fault"
+}
+
+heal() {
+    local fault="$1"
+    local fn
+    fn="heal_$(fn_name "$fault")"
+    if ! declare -F "$fn" >/dev/null; then
+        die "no healer for: $fault"
+    fi
+    log "healing $fault"
+    "$fn"
+    ok "healed $fault"
+}
+
+heal_all() {
+    local f
+    local f fn
+    for f in "${FAULTS[@]}"; do
+        fn="heal_$(fn_name "$f")"
+        declare -F "$fn" >/dev/null && "$fn" 2>/dev/null || true
+    done
+    ok "ran every healer"
+}
+
+usage() {
+    cat <<USAGE
+${C_BOLD}break${C_RESET} - inject a realistic fault into a lab machine
+
+usage:
+  break <fault>              inject one fault
+  break --random             inject a randomly chosen fault
+  break --list               list the faults
+  break --heal <fault>       undo one fault
+  break --heal-all           undo everything break knows how to undo
+  break --status             show what has been injected on this host
+
+Faults only run on hosts named lab*. The reliable undo is a VM snapshot:
+
+  virsh snapshot-revert lab1 clean-base
+
+USAGE
+}
+
+list_faults() {
+    printf '%s%-20s%s %s\n' "$C_BOLD" "FAULT" "$C_RESET" "WHAT IT DOES"
+    local f
+    for f in "${FAULTS[@]}"; do
+        printf '%-20s %s\n' "$f" "${FAULT_DESC[$f]}"
+    done
+}
+
+main() {
+    case "${1:-}" in
+        '' | -h | --help)
+            usage
+            exit 0
+            ;;
+        --list | -l)
+            list_faults
+            exit 0
+            ;;
+    esac
+
+    # Everything past this point can change the system, so the guard and the
+    # root check come first.
+    require_lab_host
+    require_root
+
+    case "$1" in
+        --status)
+            if [ -f "$STATE_FILE" ]; then
+                cat "$STATE_FILE"
+            else
+                info "nothing injected on $(hostname)"
+            fi
+            ;;
+        --heal)
+            heal "${2:?--heal needs a fault name}"
+            ;;
+        --heal-all)
+            heal_all
+            ;;
+        --random | -r)
+            inject "${FAULTS[RANDOM % ${#FAULTS[@]}]}"
+            ;;
+        -*)
+            die "unknown option: $1 (try --help)"
+            ;;
+        *)
+            inject "$1"
+            ;;
+    esac
+}
+
+main "$@"
