@@ -335,7 +335,11 @@ break_fstab_missing() {
 heal_fstab_missing() {
     restore_file /etc/fstab || true
     systemctl daemon-reload 2>/dev/null || true
-    mount /srv 2>/dev/null || true
+    # Unstack anything a lazy umount left behind, then mount exactly once.
+    while [ "$(findmnt -no TARGET /srv 2>/dev/null | wc -l)" -gt 1 ]; do
+        umount /srv 2>/dev/null || break
+    done
+    mountpoint -q /srv || mount /srv 2>/dev/null || true
     systemctl start 'app@*' 2>/dev/null || true
 }
 

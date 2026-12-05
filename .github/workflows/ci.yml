@@ -1,0 +1,40 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    # The platform targets Arch, so test on Arch rather than on whatever the
+    # runner happens to ship.
+    container: archlinux:latest
+
+    steps:
+      - name: Install dependencies
+        run: |
+          pacman -Syu --noconfirm --needed shellcheck bats git awk procps-ng \
+            iproute2 curl systemd
+
+      - uses: actions/checkout@v4
+
+      - name: shellcheck
+        # -x follows sourced files, which is the point: lib/common.sh is only
+        # ever sourced, never executed.
+        run: shellcheck -x bin/* lib/*.sh provision/*.sh tests/*.sh
+
+      - name: bats
+        run: bats tests/common.bats
+
+      - name: the lab guard must refuse to run here
+        # CI is not a lab machine, so heroky-break must exit 3. If this ever
+        # passes, the guard is broken and the fault injector could run on a
+        # machine someone cares about.
+        run: |
+          set +e
+          HEROKY_LIB="$PWD" ./bin/heroky-break disk-full
+          rc=$?
+          set -e
+          test "$rc" -eq 3 || { echo "guard regressed: exit $rc, wanted 3"; exit 1; }

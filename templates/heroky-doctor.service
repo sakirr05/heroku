@@ -1,0 +1,27 @@
+[Unit]
+Description=heroky health checks
+Documentation=file:/opt/heroky/docs/doctor-scoreboard.md
+After=network-online.target nginx.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/heroky-doctor --quiet
+
+# doctor exits 1 for warnings and 2 for failures. Both mean "it ran correctly
+# and found something", so they must not mark this unit as failed.
+#
+# This is not cosmetic: doctor's own check_failed_units looks for failed
+# units, so a failing doctor unit would make the next run fail too, and the
+# check would end up reporting itself. SuccessExitStatus breaks that loop.
+SuccessExitStatus=0 1 2
+
+# The output lands in the journal, queryable with:
+#   journalctl -u heroky-doctor.service --since -1h
+StandardOutput=journal
+StandardError=journal
+
+# It only reads the system, so take away everything it does not need.
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes

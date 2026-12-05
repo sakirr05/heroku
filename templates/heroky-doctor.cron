@@ -1,0 +1,14 @@
+# The cron half of the day-30 comparison. Installed at /etc/cron.d/heroky-doctor.
+#
+# Note what cron does NOT give you, compared with the systemd timer:
+#   * no record of whether the last run succeeded (systemctl status does)
+#   * no dependency ordering (After=network-online.target)
+#   * no catch-up after downtime (Persistent=true)
+#   * no sandboxing (ProtectHome, PrivateTmp)
+#   * output has to be redirected somewhere by hand, as below
+#
+# What it does give you: it works the same on every unix, and the syntax fits
+# on one line.
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
+*/5 * * * * root /usr/local/bin/heroky-doctor --quiet >> /var/log/heroky-doctor.cron.log 2>&1

@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+#
+# heroky-doctor - check whether this machine and its apps are healthy.
+#
+# Exit codes, so this is usable from a systemd timer, a cron job or CI:
+#
+#   0  everything passed
+#   1  at least one warning, nothing failed
+#   2  at least one failure
+#   3  refused to run (wrong kind of host)
+#
+# doctor deliberately knows nothing about `heroky-break`. It never reads
+# break's state file; it only looks at the system. If it did otherwise the
+# detection scoreboard would be measuring itself.
+#
+set -euo pipefail
+
+HEROKY_LIB="${HEROKY_LIB:-/opt/heroky}"
+# shellcheck source=lib/common.sh
+. "$HEROKY_LIB/lib/common.sh"
+# shellcheck source=lib/checks.sh
+. "$HEROKY_LIB/lib/checks.sh"
+
+QUIET=0
+PORCELAIN=0
+
+# name | function
+CHECKS=(
+    "load average|check_load"
+    "memory|check_memory"
+    "disk space|check_disk"
+    "inodes|check_inodes"
+    "expected mounts|check_mounts"
+    "failed units|check_failed_units"
+    "restart loops|check_restart_loops"
+    "listening ports|check_ports"
+    "http endpoint|check_http"
+    "nginx config|check_nginx_config"
+    "dns resolution|check_dns"
+    "default route|check_route"
+    "oom kills|check_oom"
+    "phantom disk use|check_phantom_space"
+    "5xx rate|check_5xx_rate"
+    "apps|check_apps"
+)
+
+PASSED=0
+WARNED=0
+FAILED=0
+
+label() {
+    case "$1" in
+        0) printf '%s PASS %s' "$C_GREEN" "$C_RESET" ;;
+        1) printf '%s WARN %s' "$C_YELLOW" "$C_RESET" ;;
+        *) printf '%s FAIL %s' "$C_RED" "$C_RESET" ;;
+    esac
+}
+
+run_one() {
+    local name="$1" fn="$2" out rc=0
+
+    # The checks return 1 and 2 on purpose, so the non-zero exit must be
+    # captured rather than allowed to kill the script under `set -e`.
+    out="$("$fn" 2>&1)" || rc=$?
+
+    case "$rc" in
+        0) PASSED=$((PASSED + 1)) ;;
+        1) WARNED=$((WARNED + 1)) ;;
+        *) FAILED=$((FAILED + 1)) ;;
+    esac
+
+    # Machine-readable: one TAB-separated row per check, no colour, no
+    # wrapping. This is what tests/scoreboard.sh consumes.
+    if [ "$PORCELAIN" -eq 1 ]; then
+        case "$rc" in
+            0) printf 'PASS\t%s\n' "$name" ;;
+            1) printf 'WARN\t%s\n' "$name" ;;
+            *) printf 'FAIL\t%s\n' "$name" ;;
+        esac
+        return 0
+    fi
+
+    if [ "$QUIET" -eq 1 ] && [ "$rc" -eq 0 ]; then
+        return 0
+    fi
+
+    printf '%s %-18s' "$(label "$rc")" "$name"
+    # First detail line sits on the same row; the rest are indented under it.
+    local first=1
+    while IFS= read -r line; do
+        if [ "$first" -eq 1 ]; then
+            printf '%s\n' "$line"
+            first=0
+        else
+            printf '%*s%s\n' 26 '' "$line"
+        fi
+    done <<< "$out"
+    [ "$first" -eq 1 ] && printf '\n'
+    return 0
+}
+
+usage() {
+    cat <<USAGE
+${C_BOLD}heroky-doctor${C_RESET} - health checks for a heroky server
+
+usage:
+  heroky-doctor              run every check
+  heroky-doctor --quiet      show only warnings and failures
+  heroky-doctor --porcelain  one TAB-separated row per check, for scripts
+  heroky-doctor --list       list the checks
+  heroky-doctor --help       this text
+
+exit codes: 0 all good, 1 warnings, 2 failures
+USAGE
+}
+
+main() {
+    case "${1:-}" in
+        -h | --help) usage; exit 0 ;;
+        -q | --quiet) QUIET=1 ;;
+        -p | --porcelain) PORCELAIN=1 ;;
+        -l | --list)
+            local entry
+            for entry in "${CHECKS[@]}"; do
+                printf '%-20s %s\n' "${entry%%|*}" "${entry##*|}"
+            done
+            exit 0
+            ;;
+        '') ;;
+        *) die "unknown option: $1 (try --help)" ;;
+    esac
+
+    if [ "$PORCELAIN" -eq 0 ]; then
+        printf '%sheroky doctor%s  %s  %s\n\n' \
+            "$C_BOLD" "$C_RESET" "$(cat /proc/sys/kernel/hostname)" "$(date -Is)"
+    fi
+
+    local entry
+    for entry in "${CHECKS[@]}"; do
+        run_one "${entry%%|*}" "${entry##*|}"
+    done
+
+    if [ "$PORCELAIN" -eq 0 ]; then
+        local total=$((PASSED + WARNED + FAILED)) colour
+        if [ "$FAILED" -gt 0 ]; then colour="$C_RED"
+        elif [ "$WARNED" -gt 0 ]; then colour="$C_YELLOW"
+        else colour="$C_GREEN"; fi
+
+        printf '\n%s%s of %s checks passed%s - %s warning(s), %s failure(s)\n' \
+            "$colour" "$PASSED" "$total" "$C_RESET" "$WARNED" "$FAILED"
+    fi
+
+    [ "$FAILED" -gt 0 ] && exit 2
+    [ "$WARNED" -gt 0 ] && exit 1
+    exit 0
+}
+
+main "$@"

@@ -1,0 +1,18 @@
+[Unit]
+Description=Run heroky doctor every 5 minutes
+
+[Timer]
+# Wait for the boot to settle before the first run, or the checks race
+# against services that are still starting.
+OnBootSec=2min
+# Measured from when the service last FINISHED, so a slow run cannot overlap
+# with the next one. OnCalendar=*:0/5 would fire on wall-clock time instead
+# and could stack runs on top of each other.
+OnUnitActiveSec=5min
+AccuracySec=10s
+# If the machine was asleep or off when a run was due, do it on the next boot
+# instead of silently skipping it.
+Persistent=true
+
+[Install]
+WantedBy=timers.target
