@@ -1,5 +1,7 @@
 # heroky
 
+[![ci](https://github.com/sakirr05/heroku/actions/workflows/ci.yml/badge.svg)](https://github.com/sakirr05/heroku/actions/workflows/ci.yml)
+
 A mini-Heroku built on bare Arch Linux, from scratch. `git push` and your app
 is live — no Docker, no Kubernetes, no cloud, no configuration management.
 Just systemd, nginx, git hooks, cgroups, nftables and PostgreSQL, wired
