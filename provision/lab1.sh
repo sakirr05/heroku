@@ -47,7 +47,7 @@ PUBKEY_SOURCE="/home/$ADMIN_USER/.ssh/authorized_keys"
 # ---------------------------------------------------------------- packages
 
 PACKAGES=(nginx git python python-pip nodejs npm cronie zstd rsync lsof bind
-          inetutils openssl nftables postgresql
+          inetutils openssl nftables postgresql diffutils gettext
           prometheus prometheus-node-exporter grafana)
 
 install_packages() {

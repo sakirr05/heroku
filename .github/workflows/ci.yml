@@ -15,10 +15,15 @@ jobs:
     steps:
       - name: Install dependencies
         run: |
-          pacman -Syu --noconfirm --needed shellcheck bats git awk procps-ng \
-            iproute2 curl systemd
+          # diffutils for cmp, which lib/common.sh uses to decide whether a
+          # file actually needs rewriting. It is present on a pacstrap'd
+          # Arch system but not in the minimal container image - CI caught
+          # that, which is the point of testing on the target distribution.
+          # gettext provides envsubst, used to render the nginx templates.
+          pacman -Syu --noconfirm --needed shellcheck bats git gawk procps-ng \
+            iproute2 curl systemd diffutils gettext
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: shellcheck
         # -x follows sourced files, which is the point: lib/common.sh is only
