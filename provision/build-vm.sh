@@ -366,6 +366,11 @@ if ! define_domain; then
     define_domain || die "virt-install failed twice"
 fi
 
+# Survive a reboot of the HOST. Without this the lab silently stays down
+# after the laptop restarts, which looks exactly like a platform failure
+# and is not one.
+virsh autostart "$VM_NAME" >/dev/null 2>&1 || warn "could not set autostart"
+
 log "$VM_NAME defined. Waiting for it to pick up a DHCP lease..."
 IP=""
 for _ in $(seq 1 60); do

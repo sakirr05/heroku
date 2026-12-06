@@ -4,6 +4,15 @@ Every command here has been run; the outputs are real. Run them in order.
 
 ## 0. The lab
 
+Both VMs are set to autostart, so they come back after the host reboots. If
+they are ever down, this is the whole recovery:
+
+```bash
+sudo virsh start lab1 lab2
+./provision/ssh-alias.sh lab1 lab2     # addresses come from DHCP
+sudo ./provision/host-hosts.sh lab1 lab2
+```
+
 ```console
 $ virsh list --all
  Id   Name   State
