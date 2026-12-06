@@ -69,6 +69,16 @@ Nothing in that diagram is novel. Every box is a standard Linux feature:
 | `heroku logs --tail` | `journalctl -u app@<name> -f` |
 | Heroku CLI | `bin/heroky` |
 
+## Watch it
+
+A 74-second recording of the whole loop — health check, inject a fault,
+detect it, push a deploy, roll back, firewall, idempotent provisioning,
+lint and tests:
+
+```bash
+asciinema play docs/casts/heroky-demo.cast
+```
+
 ## Try it
 
 ```bash
@@ -180,6 +190,7 @@ quietly fixing the number.
 | [docs/lab1-install.md](docs/lab1-install.md) | the scripted Arch install, command by command |
 | [docs/log-report.md](docs/log-report.md) | reading an nginx log from the shell |
 | [docs/demo.md](docs/demo.md) | a five-minute walkthrough |
+| [docs/casts/heroky-demo.cast](docs/casts/heroky-demo.cast) | the same thing recorded |
 
 ## Layout
 

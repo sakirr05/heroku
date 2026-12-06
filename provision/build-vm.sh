@@ -321,8 +321,13 @@ log "unmounting"
 umount -R "$MNT"
 rmdir "$MNT"
 MNT=""
-qemu-nbd --disconnect "$NBD_ROOT" >/dev/null
-qemu-nbd --disconnect "$NBD_SRV" >/dev/null
+# `|| true`: qemu-nbd --disconnect returns non-zero when the kernel has
+# already torn the device down, and under `set -e` that aborted the script
+# here - after a perfectly good install, and before the domain was defined.
+# The symptom looked like virt-install failing, because the trap cleaned up
+# silently and the next log line never printed.
+qemu-nbd --disconnect "$NBD_ROOT" >/dev/null 2>&1 || true
+qemu-nbd --disconnect "$NBD_SRV" >/dev/null 2>&1 || true
 NBD_ROOT=""
 NBD_SRV=""
 
