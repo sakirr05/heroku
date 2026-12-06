@@ -225,16 +225,24 @@ setup_postgres() {
         dim "already done: postgres cluster initialised"
     fi
 
-    # scram-sha-256 for TCP connections. Arch ships "trust" for 127.0.0.1,
-    # which would let any local user connect as any role without a password
+    # scram-sha-256 for TCP connections. Arch ships "trust" for loopback,
+    # which would let any local user connect as any role with no password
     # and make per-app DATABASE_URLs meaningless.
+    #
+    # The guard and the edit MUST use the same pattern. The first version
+    # tested for any loopback "trust" line but only rewrote the `all all`
+    # ones, so the `replication` lines kept matching the guard forever and
+    # provisioning reported a change on every run - the exact bug an
+    # idempotency check is supposed to catch.
     local hba="$PG_DATA/pg_hba.conf"
-    if [ -f "$hba" ] && grep -qE '^host.*(127\.0\.0\.1|::1).*trust' "$hba"; then
+    local trust_re='^host[[:space:]]+(all|replication)[[:space:]]+all[[:space:]]+(127\.0\.0\.1/32|::1/128)[[:space:]]+trust'
+
+    if [ -f "$hba" ] && grep -qE "$trust_re" "$hba"; then
         cp -a "$hba" "$hba.heroky-backup"
-        # Delimiter is '#', not '|': the pattern itself uses | for the
-        # IPv4/IPv6 alternation, which sed would read as the delimiter.
-        sed -i -E 's#^(host[[:space:]]+all[[:space:]]+all[[:space:]]+(127\.0\.0\.1/32|::1/128)[[:space:]]+)trust#\1scram-sha-256#' "$hba"
-        changed "switched local TCP auth from trust to scram-sha-256"
+        # Delimiter is '#', not '|': the pattern uses | for alternation.
+        sed -i -E "s#(^host[[:space:]]+(all|replication)[[:space:]]+all[[:space:]]+(127\.0\.0\.1/32|::1/128)[[:space:]]+)trust#\1scram-sha-256#" "$hba"
+        changed "switched loopback TCP auth from trust to scram-sha-256"
+        systemctl is-active --quiet postgresql && systemctl reload postgresql
     else
         dim "already done: postgres TCP auth is not trust"
     fi
