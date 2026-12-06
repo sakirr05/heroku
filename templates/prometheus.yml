@@ -1,0 +1,26 @@
+# Prometheus scrape config for the heroky lab.
+#
+# Prometheus PULLS metrics: it fetches /metrics from each target on a
+# schedule. That is the opposite of statsd-style push, and it is why an
+# exporter is just an HTTP endpoint - no agent, no queue, nothing to
+# authenticate outbound.
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    host: lab1
+
+scrape_configs:
+  # The machine itself: CPU, memory, disk, filesystems, load.
+  - job_name: node
+    static_configs:
+      - targets: ['127.0.0.1:9100']
+        labels:
+          instance: lab1
+
+  # Prometheus scrapes itself, which is how you tell "no data" apart from
+  # "Prometheus is down".
+  - job_name: prometheus
+    static_configs:
+      - targets: ['127.0.0.1:9090']

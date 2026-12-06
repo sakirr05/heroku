@@ -512,3 +512,78 @@ eventually gives up and the unit goes `failed`, which is far more visible.
 
 Each fault injected again with `doctor` running against it:
 [docs/doctor-scoreboard.md](docs/doctor-scoreboard.md).
+
+---
+
+## 13. The host ran out of disk and killed both VMs
+
+This one was not injected. It happened while building day 47, and it is the
+most instructive failure here because nothing in the lab caused it.
+
+**Symptom.** `lab1` stopped responding to ping. Not slow — gone. SSH, HTTP
+and HTTPS all timed out at once.
+
+**Diagnosis.** Nothing inside the VM could be checked, because the VM was
+unreachable. So the next place to look was the layer underneath:
+
+```
+$ sudo virsh list --all
+ Id   Name   State
+ -    lab1   shut off
+ -    lab2   shut off
+
+$ df -h /home
+/dev/nvme0n1p9   48G   47G  650M  99% /home
+
+$ ls -lh /home/vms/
+7.9G  lab1.qcow2
+2.6G  lab2.qcow2
+640M  lab1-srv.qcow2
+```
+
+Both VMs had shut off at the same moment, which is the giveaway: two
+independent machines do not crash together unless something they share
+failed. The shared thing was the host filesystem holding their disks.
+
+**Root cause.** qcow2 images are **sparse and grow on write**. `lab1.qcow2`
+was created with a 9 G virtual size but started at a few hundred megabytes,
+and grew as Arch, node_modules, the vite builds, Postgres, Prometheus and
+Grafana were installed. Add `lab2`, three VM snapshots, and the host was at
+99%. When qemu could not write, the guests lost their disks and halted.
+
+I had checked free space *before* creating the VMs and concluded there was
+enough. That check was worthless, because it measured the images at creation
+time rather than their maximum size.
+
+**Fix.** Reclaimed 3.2 G: removed `lab2` (rebuildable from
+`provision/build-vm.sh` in one command, and its backups also exist locally on
+lab1) and deleted the redundant `healthy-nginx` snapshot. Then started lab1:
+
+```
+$ sudo journalctl -k -b | grep -ciE 'ext4.*error|I/O error|remount-ro'
+0
+```
+
+No filesystem damage — ext4's journal replayed cleanly on boot, which is
+exactly what journalling is for. `doctor` reported 16/16 and both apps were
+serving again.
+
+**What `doctor` would and would not have caught.** It runs *on lab1* and
+checks lab1's filesystems, which were fine — the full disk was the host's.
+A health check that only runs inside the thing being monitored cannot see
+the layer it sits on. That is the same blind spot a container has about its
+node, and a VM has about its hypervisor.
+
+**Lessons.**
+
+- **Provision for the maximum size of a thin-provisioned disk, not its
+  current size.** Three 9 G images on a disk with 11 G free is overcommitted
+  whether or not it looks fine today. The same trap applies to thin LVM,
+  to cloud volumes with burst credits, and to any `--sparse` image.
+- **Snapshots are not free.** Each internal qcow2 snapshot retains the blocks
+  it diverged from, so they grow silently as the guest changes.
+- **Simultaneous failure of independent systems points at a shared
+  dependency.** The useful question was not "what is wrong with lab1" but
+  "what do lab1 and lab2 have in common".
+- **Monitor the layer below.** The platform needs a check that runs on the
+  host, not only inside the guests.

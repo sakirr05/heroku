@@ -1,0 +1,13 @@
+# Tells Grafana to load any dashboard JSON it finds in this directory.
+apiVersion: 1
+
+providers:
+  - name: heroky
+    orgId: 1
+    folder: heroky
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      path: /var/lib/grafana/dashboards

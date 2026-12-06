@@ -47,7 +47,8 @@ PUBKEY_SOURCE="/home/$ADMIN_USER/.ssh/authorized_keys"
 # ---------------------------------------------------------------- packages
 
 PACKAGES=(nginx git python python-pip nodejs npm cronie zstd rsync lsof bind
-          inetutils openssl nftables postgresql)
+          inetutils openssl nftables postgresql
+          prometheus prometheus-node-exporter grafana)
 
 install_packages() {
     log "packages"
@@ -339,6 +340,91 @@ setup_systemd() {
     fi
 }
 
+# ---------------------------------------------------------------- monitoring
+
+setup_monitoring() {
+    log "monitoring"
+
+    # Prometheus pulls metrics over HTTP, so an "exporter" is just an
+    # endpoint. node_exporter is bound to loopback: nothing outside the
+    # machine needs to scrape it, and the firewall does not open 9100.
+    if ! cmp -s "$HEROKY_LIB/templates/prometheus.yml" /etc/prometheus/prometheus.yml; then
+        ensure_dir /etc/prometheus 755 root root >/dev/null || true
+        install -m 644 "$HEROKY_LIB/templates/prometheus.yml" /etc/prometheus/prometheus.yml
+        changed "installed prometheus.yml"
+        systemctl is-active --quiet prometheus && systemctl reload-or-restart prometheus
+    else
+        dim "already done: prometheus.yml"
+    fi
+
+    # Grafana provisioning: datasource and dashboards declared as files, so
+    # a rebuilt server comes back configured instead of needing someone to
+    # click through the UI.
+    local gp=/etc/grafana/provisioning
+    ensure_dir "$gp/datasources" 755 root root >/dev/null || true
+    ensure_dir "$gp/dashboards" 755 root root >/dev/null || true
+    ensure_dir /var/lib/grafana/dashboards 755 grafana grafana >/dev/null || true
+
+    local f changed_grafana=0
+    for f in datasource.yml:"$gp/datasources/heroky.yml" \
+             dashboard-provider.yml:"$gp/dashboards/heroky.yml"; do
+        local src="${f%%:*}" dst="${f##*:}"
+        if ! cmp -s "$HEROKY_LIB/templates/grafana/$src" "$dst"; then
+            install -m 644 "$HEROKY_LIB/templates/grafana/$src" "$dst"
+            changed "installed $(basename "$dst")"
+            changed_grafana=1
+        else
+            dim "already done: $(basename "$dst")"
+        fi
+    done
+
+    if ! cmp -s "$HEROKY_LIB/templates/grafana/heroky-lab.json" \
+                /var/lib/grafana/dashboards/heroky-lab.json; then
+        install -m 644 -o grafana -g grafana \
+            "$HEROKY_LIB/templates/grafana/heroky-lab.json" \
+            /var/lib/grafana/dashboards/heroky-lab.json
+        changed "installed the heroky dashboard"
+        changed_grafana=1
+    else
+        dim "already done: heroky dashboard"
+    fi
+
+    # Grafana reachable only through nginx on grafana.lab, never on :3000.
+    if ! cmp -s "$HEROKY_LIB/templates/nginx-grafana.conf" "$NGINX_SITES/grafana.conf"; then
+        install -m 644 "$HEROKY_LIB/templates/nginx-grafana.conf" "$NGINX_SITES/grafana.conf"
+        nginx -t >/dev/null 2>&1 && systemctl reload nginx
+        changed "installed the grafana server block"
+    else
+        dim "already done: grafana server block"
+    fi
+
+    # Bind Grafana to loopback, so nginx is the only way in.
+    ensure_dir /etc/systemd/system/grafana.service.d 755 root root >/dev/null || true
+    if ! cmp -s "$HEROKY_LIB/templates/grafana-override.conf" \
+                /etc/systemd/system/grafana.service.d/heroky.conf; then
+        install -m 644 "$HEROKY_LIB/templates/grafana-override.conf" \
+            /etc/systemd/system/grafana.service.d/heroky.conf
+        systemctl daemon-reload
+        changed "installed the grafana drop-in (loopback only)"
+        changed_grafana=1
+    else
+        dim "already done: grafana drop-in"
+    fi
+
+    local unit
+    for unit in prometheus prometheus-node-exporter grafana; do
+        track "$unit enabled" ensure_enabled "$unit.service"
+        if ! systemctl is-active --quiet "$unit"; then
+            systemctl start "$unit"
+            changed "started $unit"
+        fi
+    done
+
+    [ "$changed_grafana" -eq 1 ] && systemctl is-active --quiet grafana \
+        && systemctl restart grafana && changed "restarted grafana for new provisioning"
+    true
+}
+
 # ------------------------------------------------------------- entrypoints
 
 setup_entrypoints() {
@@ -377,6 +463,7 @@ main() {
     setup_postgres
     setup_firewall
     setup_systemd
+    setup_monitoring
     setup_entrypoints
 
     echo
